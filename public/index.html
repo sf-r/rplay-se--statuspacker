@@ -1,0 +1,814 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RPLAY 상태창 압축기</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Noto+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: 정밀하고 담백한 작업 도구. 설명은 짧게, 숫자는 크게.
+   IDEA: 계측기 — 상태창 글자 수를 15만 자 한도 눈금 위에 재는 자.
+   PICTURE: 화면 폭을 가로지르는 긴 눈금자, 원본·결과 막대와 한도 표시선.
+   COLOUR and TYPE: 알루미늄 바탕, 검정 잉크, 주황 지시침. Geist + Noto Sans KR, 코드는 Geist Mono.
+   LAYOUT: 위 눈금 → 방식 선택 → 입력|출력 두 칸 → 미리보기·검사 → 디코더 코드와 안내. */
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--ink:light-dark(#111316,#e9eaec);--soft:light-dark(#5b5f66,#9a9ea6);--panel:light-dark(#f7f7f8,#1c1d21);--line:light-dark(#c6c8cd,#30323a);--acc:#ff4f00;--acc-ink:light-dark(#c23a00,#ff7a3d);--ok:light-dark(#16794a,#4fd08a);--bad:light-dark(#b3261e,#ff8a80)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Geist,"Noto Sans KR",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(24px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,5vw,48px);line-height:1.05;margin:0 0 8px;font-weight:600;text-wrap:balance;letter-spacing:-.01em}
+h2{font-size:24px;line-height:1.2;margin:0 0 12px;font-weight:600}
+h3{font-size:17px;margin:0 0 6px;font-weight:600}
+p{margin:0 0 12px}.lead{color:var(--soft);max-width:68ch}
+code,pre,textarea.code{font-family:"Geist Mono",ui-monospace,monospace;font-size:13px}
+code{overflow-wrap:anywhere;background:var(--panel);padding:1px 5px;border-radius:4px;border:1px solid var(--line)}
+pre{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;margin:8px 0;white-space:pre}
+/* 눈금 */
+.gauge{margin-top:28px}
+.readout{display:flex;flex-wrap:wrap;gap:6px 28px;align-items:baseline}
+.big{font-size:clamp(40px,7vw,64px);font-weight:600;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap}
+.big small{font-size:18px;font-weight:500;color:var(--soft);margin-left:6px}
+.sub{color:var(--soft);font-variant-numeric:tabular-nums}
+.sub b{color:var(--ink);font-weight:600}
+.scale{position:relative;margin-top:22px;padding-bottom:30px}
+.row{display:grid;grid-template-columns:4.5em minmax(0,1fr);align-items:center;gap:10px;margin:8px 0}
+.row span{font-size:13px;color:var(--soft);white-space:nowrap}
+.track{position:relative;height:18px;border-radius:3px;background:repeating-linear-gradient(90deg,transparent 0 calc(10% - 1px),var(--line) calc(10% - 1px) 10%)}
+.bar{position:absolute;inset:0 auto 0 0;border-radius:3px;transition:width .5s cubic-bezier(.2,.7,.2,1)}
+.bar.o{background:light-dark(#9ea2a9,#4a4d55)}.bar.r{background:var(--acc)}
+.limit{position:absolute;top:-6px;bottom:22px;width:2px;background:var(--ink)}
+.limit i{position:absolute;bottom:-22px;right:-1px;font-style:normal;font-size:12px;white-space:nowrap;font-weight:600}
+.ticks{position:absolute;left:calc(4.5em + 10px);right:0;bottom:0;height:20px}
+.ticks em{position:absolute;font-style:normal;font-size:12px;color:var(--soft);transform:translateX(-50%);white-space:nowrap}
+@media(prefers-reduced-motion:reduce){.bar{transition:none}}
+/* 조작 */
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;padding:3px;background:var(--panel);flex-wrap:wrap}
+.seg button{border:0;background:none;color:var(--ink);font:inherit;font-weight:500;padding:10px 18px;border-radius:7px;min-height:44px;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.modeinfo{color:var(--soft);margin:10px 0 0;max-width:80ch}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;margin-top:22px}
+@media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+.head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px}
+textarea{width:100%;min-height:280px;resize:vertical;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:10px;font-size:13px;line-height:1.5}
+textarea:focus-visible,input:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+input[type=text],input[type=url]{width:100%;font:16px Geist,"Noto Sans KR",sans-serif;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);min-height:44px}
+.btn{border:1px solid var(--ink);background:var(--ink);color:var(--bg);font:inherit;font-weight:600;padding:10px 18px;border-radius:8px;min-height:44px;cursor:pointer}
+.btn.ghost{background:transparent;color:var(--ink);border-color:var(--line)}
+.btn.acc{background:var(--acc);border-color:var(--acc);color:#fff}
+.btn:disabled{opacity:.45;cursor:default}
+.opts{display:flex;flex-wrap:wrap;gap:6px 18px;margin:10px 0}
+.opts label{display:flex;gap:8px;align-items:center;min-height:44px;cursor:pointer}
+.opts input{width:18px;height:18px;accent-color:var(--acc)}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.msgs{list-style:none;padding:0;margin:10px 0 0;font-size:14px}
+.msgs li{padding:4px 0 4px 18px;position:relative}
+.msgs li::before{content:"";position:absolute;left:2px;top:.75em;width:8px;height:8px;border-radius:50%;background:var(--soft)}
+.msgs li.ok::before{background:var(--ok)}.msgs li.bad::before{background:var(--bad)}.msgs li.warn::before{background:var(--acc)}
+.pngbox{display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap;margin:6px 0 12px}
+.pngbox img{image-rendering:pixelated;width:96px;height:96px;object-fit:contain;border:1px solid var(--line);border-radius:6px;background:#000}
+.hid{display:none!important}
+.small{font-size:14px;color:var(--soft)}
+.prev{display:grid;grid-template-columns:minmax(0,450px) minmax(0,1fr);gap:20px;align-items:start}
+@media(max-width:900px){.prev{grid-template-columns:minmax(0,1fr)}}
+.frame{width:100%;height:640px;border:1px solid var(--line);border-radius:10px;background:#fff}
+.log{max-height:220px;overflow:auto;font:13px/1.5 "Geist Mono",monospace;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px;margin:0;white-space:pre-wrap}
+.drop{border:1.5px dashed var(--line);border-radius:10px;padding:18px;text-align:center;color:var(--soft)}
+.drop.on{border-color:var(--acc);color:var(--ink)}
+details{border-top:1px solid var(--line);padding:12px 0}
+summary{cursor:pointer;font-weight:600;min-height:32px}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px}
+@media(max-width:900px){.cols{grid-template-columns:minmax(0,1fr)}}
+ol,ul{padding-left:1.3em;margin:0 0 12px}li{margin:3px 0}
+table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:top}th{font-weight:600}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:8px;font-size:14px;opacity:0;pointer-events:none;transition:opacity .2s}
+.toast.on{opacity:1}
+.jump{display:flex;flex-wrap:wrap;gap:4px 18px;margin-top:6px}.jump a{color:var(--ink);font-weight:500;text-underline-offset:3px;min-height:32px;display:inline-flex;align-items:center}
+.steps{counter-reset:s;list-style:none;padding:0;margin:0}.steps>li{counter-increment:s;position:relative;padding:0 0 12px 40px;margin:0}.steps>li::before{content:counter(s);position:absolute;left:0;top:0;width:28px;height:28px;border-radius:50%;background:var(--ink);color:var(--bg);font-weight:600;font-size:14px;display:grid;place-items:center}
+.png-steps>li::before{background:var(--acc);color:#fff}
+a{color:var(--acc-ink)}
+footer{border-top:1px solid var(--line);color:var(--soft);font-size:14px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:4.2em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:3.8em;margin-inline-start:-4.2em;color:var(--soft);font-size:12px}}
+@media(max-width:520px){.row{grid-template-columns:3.6em minmax(0,1fr)}.ticks{left:calc(3.6em + 10px)}}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap">
+  <h1>RPLAY 상태창 압축기</h1>
+  <p class="lead">고급 상태창 HTML을 붙여 넣으면 15만 자 제한 안에 들어가는 압축본을 만들어 줘요. 기능과 변수 연결(<code>onUpdateData</code>·<code>getValue</code>·<code>sendMessage</code>)은 그대로 유지돼요. 변환은 전부 이 브라우저 안에서 하고, 넣은 코드는 어디로도 보내지 않아요.</p>
+  <nav class="jump" aria-label="바로가기"><a href="#use">사용법</a><a href="#pv-h">미리보기</a><a href="#ck-h">PNG 검사</a><a href="#dc-h">공용 디코더 코드</a><a href="#fix">문제 해결</a></nav>
+  <div class="gauge" aria-live="polite">
+    <div class="readout">
+      <div class="big" id="g-out">—<small>자</small></div>
+      <div class="sub" id="g-sub">상태창 코드를 넣으면 크기를 재요.</div>
+    </div>
+    <div class="scale" id="g-scale">
+      <div class="row"><span>원본</span><div class="track"><div class="bar o" id="b-o" style="width:0"></div></div></div>
+      <div class="row"><span>결과</span><div class="track"><div class="bar r" id="b-r" style="width:0"></div></div></div>
+      <div class="limit" id="g-lim"><i>한도 150,000자</i></div>
+      <div class="ticks" id="g-ticks"></div>
+    </div>
+  </div>
+</div></header>
+
+<main class="band" style="padding-top:0"><div class="wrap">
+  <div class="seg" role="group" aria-label="압축 방식">
+    <button type="button" data-mode="inline" aria-pressed="true">인라인 압축</button>
+    <button type="button" data-mode="png" aria-pressed="false">PNG 링크</button>
+  </div>
+  <p class="modeinfo" id="modeinfo"></p>
+
+  <div class="grid">
+    <section class="card" aria-labelledby="in-h">
+      <div class="head"><h3 id="in-h">상태창 원본</h3>
+        <label class="btn ghost" style="display:inline-flex;align-items:center">파일 열기<input type="file" id="f-in" accept=".html,.htm,.txt" class="hid"></label></div>
+      <textarea id="src" class="code" spellcheck="false" aria-label="상태창 HTML 원본"></textarea>
+      <p class="small" id="src-note">예시 상태창이 들어 있어요. 지우고 내 상태창 코드를 붙여 넣으세요.</p>
+      <div class="opts">
+        <label><input type="checkbox" id="o-min" checked> 스크립트 축소</label>
+        <label><input type="checkbox" id="o-ws" checked> HTML·CSS 주석과 들여쓰기 정리</label>
+      </div>
+      <button class="btn acc" id="go" type="button">압축하기</button>
+      <ul class="msgs" id="msgs"></ul>
+    </section>
+
+    <section class="card" aria-labelledby="out-h">
+      <div class="head"><h3 id="out-h">상태창에 넣을 코드</h3>
+        <button class="btn" id="copy" type="button" disabled>복사</button></div>
+      <div id="png-area" class="hid">
+        <div class="pngbox">
+          <img id="png-img" alt="데이터가 담긴 PNG">
+          <div style="flex:1 1 220px">
+            <p class="small" id="png-meta" style="margin-bottom:8px"></p>
+            <div class="acts" style="margin-top:0">
+              <input type="text" id="png-name" value="status-v1" aria-label="PNG 파일 이름 (영문·숫자)" title="영문·숫자만 써요. 주소에 그대로 들어가요." style="width:150px">
+              <button class="btn" id="png-save" type="button" disabled>PNG 저장</button>
+            </div>
+            <p class="small" id="png-savehint" style="margin:8px 0 0">파일 이름은 영문·숫자로 쓰고(주소에 들어가요), 고칠 때마다 끝 숫자를 올려 새 파일로 올리세요(캐시 때문). 저장이 안 되면 왼쪽 이미지를 길게 누르거나 우클릭해서 저장해도 돼요.</p>
+          </div>
+        </div>
+        <label for="png-url" style="font-weight:600;font-size:14px">올린 PNG 주소 (https)</label>
+        <input type="url" id="png-url" placeholder="https://cdn.jsdelivr.net/gh/아이디/저장소@버전/status.png" style="margin:6px 0 12px">
+      </div>
+      <textarea id="out" class="code" readonly spellcheck="false" aria-label="상태창에 넣을 코드"></textarea>
+      <p class="small" id="out-note">압축하기를 누르면 여기에 결과가 나와요. RPLAY 상태창 고급 모드 편집기에 그대로 붙여 넣으면 돼요.</p>
+    </section>
+  </div>
+
+
+  <section id="use" style="margin-top:44px">
+    <h2>사용법</h2>
+    <p class="lead">처음이면 <b>인라인 압축</b>을 쓰세요. 외부 준비물이 없어요. 인라인으로도 15만 자를 넘을 때 PNG 링크로 가면 돼요.</p>
+    <div class="cols">
+      <div class="card">
+        <h3>인라인 압축</h3>
+        <ol class="steps">
+          <li>RPLAY 상태창 고급 모드에 넣던 HTML 전체를 「상태창 원본」 칸에 붙여 넣어요. 「파일 열기」로 .html 파일을 불러와도 돼요.</li>
+          <li>위에서 「인라인 압축」을 고르고 「압축하기」를 눌러요.</li>
+          <li>아래 목록에 <b>"디코더로 다시 풀어 원본과 같은지 확인했어요"</b>가 떴는지, 맨 위 눈금에서 결과가 한도 선 왼쪽인지 봐요.</li>
+          <li>「미리보기」에서 「결과 코드 실행」을 누르고, 내 변수 이름과 값을 JSON으로 넣어 「변수 보내기」를 눌러요. 화면과 버튼이 원본처럼 움직이는지 확인해요.</li>
+          <li>「복사」를 누르고, RPLAY 캔버스의 상태창 노드 → 고급 모드 HTML 칸의 기존 코드를 지운 뒤 붙여 넣어요. 저장하고 컴파일하면 끝이에요.</li>
+          <li>원본 HTML은 꼭 따로 보관하세요. 고칠 때는 원본을 고치고 다시 압축해요.</li>
+        </ol>
+      </div>
+      <div class="card">
+        <h3>PNG 링크</h3>
+        <ol class="steps png-steps">
+          <li>원본을 붙여 넣고 「PNG 링크」를 고른 뒤 「압축하기」를 눌러요.</li>
+          <li>파일 이름을 정하고 「PNG 저장」을 눌러요. 고칠 때마다 <code>status-v2</code>, <code>v3</code>처럼 이름을 바꿔요.</li>
+          <li>PNG를 CORS가 되는 곳에 올려요(아래 「PNG를 어디에 올리나」). 예: GitHub 저장소에 올리고 <code>https://cdn.jsdelivr.net/gh/아이디/저장소@main/status-v1.png</code></li>
+          <li>올린 주소를 「올린 PNG 주소」 칸에 넣으면 결과 코드의 <code>@URL@</code>이 채워져요.</li>
+          <li>올린 주소에서 PNG를 다시 내려받아 「PNG 검사」에 넣고 <b>"정상이에요"</b>를 확인해요. 호스팅이 파일을 바꿨는지 여기서 걸러져요.</li>
+          <li>「복사」해서 상태창 고급 모드 HTML 칸에 붙여 넣고 저장·컴파일해요. 첫 표시가 이미지 받는 만큼 조금 늦을 수 있어요.</li>
+        </ol>
+      </div>
+    </div>
+    <h3 style="margin-top:20px">미리보기 변수 JSON 쓰는 법</h3>
+    <p>캔버스 변수 이름을 글자 그대로 키로, 값을 따옴표 안에 넣어요. 숫자도 RPLAY처럼 글자로 전달돼요.</p>
+    <pre>{ "호감도": "62", "장소": "도서관", "슬롯1": "세라:62,40" }</pre>
+  </section>
+  <section style="margin-top:36px" aria-labelledby="pv-h">
+    <h2 id="pv-h">미리보기</h2>
+    <p class="small">결과 코드를 실제로 돌려 봐요. 변수 값을 JSON으로 넣고 보내면 <code>onUpdateData</code>가 호출되고, 상태창 버튼이 보내는 <code>sendMessage</code> 문장은 기록에 찍혀요.</p>
+    <div class="prev">
+      <iframe class="frame" id="frame" title="상태창 미리보기"></iframe>
+      <div>
+        <label for="pv-data" style="font-weight:600;font-size:14px">변수 값 (JSON)</label>
+        <textarea id="pv-data" class="code" spellcheck="false" style="min-height:160px;margin-top:6px"></textarea>
+        <div class="acts"><button class="btn" id="pv-run" type="button" disabled>결과 코드 실행</button><button class="btn ghost" id="pv-send" type="button" disabled>변수 보내기</button></div>
+        <h3 style="margin-top:16px">기록</h3>
+        <pre class="log" id="pv-log">아직 없음</pre>
+      </div>
+    </div>
+  </section>
+
+  <section style="margin-top:36px" aria-labelledby="ck-h">
+    <h2 id="ck-h">PNG 검사</h2>
+    <p class="small">저장했거나 올린 곳에서 다시 받은 PNG를 넣으면 데이터가 그대로인지 확인해요. 이미지 호스팅이 파일을 다시 압축했는지 알아볼 때 써요.</p>
+    <label class="drop" id="drop" style="display:block;cursor:pointer">PNG 파일을 여기에 놓거나 눌러서 고르기<input type="file" id="f-png" accept="image/png" class="hid"></label>
+    <ul class="msgs" id="ck-msgs"></ul>
+  </section>
+
+  <section style="margin-top:44px" aria-labelledby="dc-h">
+    <h2 id="dc-h">공용 디코더 코드</h2>
+    <p class="lead">도구 없이 직접 압축하거나 다른 작품에 쓸 때 쓰는 코드예요. 누구나 가져다 써도 돼요. 상태창에는 <code>&lt;div id="rpk-root" style="display:contents"&gt;&lt;/div&gt;</code> 다음에 아래 스크립트를 넣고, 자리표시자(<code>@DATA@</code> 또는 <code>@URL@</code>)만 바꾸면 돼요.</p>
+    <div class="cols">
+      <div>
+        <h3>인라인 디코더 <span class="small" id="sz-i"></span></h3>
+        <p class="small"><code>@DATA@</code> 자리에 base64 데이터를 넣어요.</p>
+        <pre id="dc-inline"></pre>
+        <div class="acts"><button class="btn ghost" type="button" data-copy="dc-inline">디코더 복사</button><a class="btn ghost" href="./decoder/rpk-inline.min.js" download style="text-decoration:none;display:inline-flex;align-items:center">파일 받기</a><a class="btn ghost" href="./decoder/rpk-inline.src.js" download style="text-decoration:none;display:inline-flex;align-items:center">원본 받기</a></div>
+        <details><summary>주석 달린 원본 보기</summary><pre>/* RPLAY 상태창 디코더 — 인라인 방식 (rpk v1)
+ * 사용: &lt;div id="rpk-root" style="display:contents"&gt;&lt;/div&gt;&lt;script&gt;이 코드&lt;/script&gt;
+ * DATA = (마크업 + "\u0000" + 스크립트1 + "\u0000" + 스크립트2 ...)을 UTF-8 → deflate-raw → base64 한 문자열
+ * 동기 실행이라 window.onUpdateData 가 원본과 같은 시점에 준비된다. */
+(function () {
+  var DATA = "@DATA@";
+
+  // deflate-raw 해제기 (stored / fixed / dynamic 블록 모두 지원)
+  function inflate(d) {
+    var o = [], p = 0, b = 0, c = 0, i, LB = [], LE = [], DB = [], DE = [], v = 3;
+    for (i = 0; i &lt; 28; i++) { LB[i] = v; LE[i] = i &lt; 8 ? 0 : (i - 4) &gt;&gt; 2; v += 1 &lt;&lt; LE[i]; }
+    LB[28] = 258; LE[28] = 0; v = 1;
+    for (i = 0; i &lt; 30; i++) { DB[i] = v; DE[i] = i &lt; 4 ? 0 : (i - 2) &gt;&gt; 1; v += 1 &lt;&lt; DE[i]; }
+    function bits(n) { var r = 0, k = 0; while (k &lt; n) { if (!c) { b = d[p++]; c = 8; } r |= (b &amp; 1) &lt;&lt; k; b &gt;&gt;= 1; c--; k++; } return r; }
+    function table(l, n) {
+      var t = { c: new Uint16Array(16), s: new Uint16Array(n) }, f = new Uint16Array(16), j;
+      for (j = 0; j &lt; n; j++) t.c[l[j]]++;
+      t.c[0] = 0;
+      for (j = 1; j &lt; 16; j++) f[j] = f[j - 1] + t.c[j - 1];
+      for (j = 0; j &lt; n; j++) if (l[j]) t.s[f[l[j]]++] = j;
+      return t;
+    }
+    function sym(t) {
+      var a = 0, f = 0, x = 0, l, n;
+      for (l = 1; l &lt; 16; l++) { a |= bits(1); n = t.c[l]; if (a - n &lt; f) return t.s[x + a - f]; x += n; f += n; f &lt;&lt;= 1; a &lt;&lt;= 1; }
+      return -1;
+    }
+    var fin, ty, lt, dt, l, n, s, q, g;
+    do {
+      fin = bits(1); ty = bits(2);
+      if (ty == 0) { c = 0; n = d[p] | d[p + 1] &lt;&lt; 8; p += 4; while (n--) o.push(d[p++]); continue; }
+      if (ty == 1) {
+        l = []; for (i = 0; i &lt; 288; i++) l[i] = i &lt; 144 ? 8 : i &lt; 256 ? 9 : i &lt; 280 ? 7 : 8; lt = table(l, 288);
+        l = []; for (i = 0; i &lt; 30; i++) l[i] = 5; dt = table(l, 30);
+      } else {
+        var hl = bits(5) + 257, hd = bits(5) + 1, hc = bits(4) + 4,
+          O = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15], cl = [];
+        for (i = 0; i &lt; 19; i++) cl[i] = 0;
+        for (i = 0; i &lt; hc; i++) cl[O[i]] = bits(3);
+        var ct = table(cl, 19); l = [];
+        while (l.length &lt; hl + hd) {
+          s = sym(ct);
+          if (s &lt; 16) l.push(s);
+          else if (s == 16) { q = l[l.length - 1]; g = 3 + bits(2); while (g--) l.push(q); }
+          else { g = s == 17 ? 3 + bits(3) : 11 + bits(7); while (g--) l.push(0); }
+        }
+        lt = table(l.slice(0, hl), hl); dt = table(l.slice(hl), hd);
+      }
+      for (;;) {
+        s = sym(lt);
+        if (s &lt; 256) o.push(s);
+        else if (s == 256) break;
+        else { s -= 257; n = LB[s] + bits(LE[s]); q = sym(dt); g = DB[q] + bits(DE[q]); q = o.length - g; while (n--) o.push(o[q++]); }
+      }
+    } while (!fin);
+    return new Uint8Array(o);
+  }
+
+  var root = document.getElementById("rpk-root");
+  try {
+    var a = atob(DATA), u = new Uint8Array(a.length), k;
+    for (k = 0; k &lt; a.length; k++) u[k] = a.charCodeAt(k);
+    var parts = new TextDecoder().decode(inflate(u)).split("\u0000");
+    root.innerHTML = parts[0];                      // 마크업 + &lt;style&gt;
+    for (k = 1; k &lt; parts.length; k++) {            // 스크립트는 순서대로 하나씩 실행
+      var sc = document.createElement("script");
+      sc.text = parts[k];
+      root.appendChild(sc);
+    }
+  } catch (e) {
+    root.textContent = "상태창을 풀지 못했어요: " + e;
+  }
+})();
+</pre></details>
+      </div>
+      <div>
+        <h3>PNG 디코더 <span class="small" id="sz-p"></span></h3>
+        <p class="small"><code>@URL@</code> 자리에 PNG 주소를 넣어요.</p>
+        <pre id="dc-png"></pre>
+        <div class="acts"><button class="btn ghost" type="button" data-copy="dc-png">디코더 복사</button><a class="btn ghost" href="./decoder/rpk-png.min.js" download style="text-decoration:none;display:inline-flex;align-items:center">파일 받기</a><a class="btn ghost" href="./decoder/rpk-png.src.js" download style="text-decoration:none;display:inline-flex;align-items:center">원본 받기</a></div>
+        <details><summary>주석 달린 원본 보기</summary><pre>/* RPLAY 상태창 디코더 — PNG 링크 방식 (rpk v1)
+ * 사용: &lt;div id="rpk-root" style="display:contents"&gt;&lt;/div&gt;&lt;script&gt;이 코드&lt;/script&gt;
+ * PNG 픽셀의 R,G,B 바이트를 차례로 이어 읽는다. 바이트 형식:
+ *   "R" "P" "K" 1 | 길이(4바이트, 빅엔디언) | FNV-1a 32비트 해시(4바이트) | 본문(UTF-8)
+ *   본문 = 마크업 + "\u0000" + 스크립트1 + "\u0000" + 스크립트2 ...
+ * 이미지 서버가 Access-Control-Allow-Origin 헤더를 보내야 픽셀을 읽을 수 있다. */
+(function () {
+  var URL = "@URL@";
+  var W = window, doc = document, root = doc.getElementById("rpk-root"), pending = null;
+
+  // 이미지가 오기 전에 들어온 변수 데이터는 잠시 맡아 두었다가 나중에 넘긴다
+  var stub = W.onUpdateData = function (d) { pending = d; };
+
+  function fail(msg) { root.textContent = "상태창을 불러오지 못했어요: " + msg; }
+
+  function mount(text) {
+    var parts = text.split("\u0000"), later = [], k,
+      dAdd = doc.addEventListener, wAdd = W.addEventListener, oldOnload = W.onload;
+    // 문서가 이미 다 로드된 뒤라 DOMContentLoaded / load 는 다시 오지 않는다 → 모아 두었다가 직접 호출
+    function hook(orig) {
+      return function (type, fn, opt) {
+        if (type == "DOMContentLoaded" || type == "load") later.push(fn);
+        else orig.call(this, type, fn, opt);
+      };
+    }
+    doc.addEventListener = hook(dAdd); W.addEventListener = hook(wAdd);
+    try {
+      root.innerHTML = parts[0];
+      for (k = 1; k &lt; parts.length; k++) {
+        var sc = doc.createElement("script");
+        sc.text = parts[k];
+        root.appendChild(sc);
+      }
+    } finally {
+      doc.addEventListener = dAdd; W.addEventListener = wAdd;
+    }
+    if (W.onload &amp;&amp; W.onload !== oldOnload) later.push(W.onload);
+    for (k = 0; k &lt; later.length; k++) {
+      try { var f = later[k]; typeof f == "function" ? f.call(W, new Event("load")) : f.handleEvent(new Event("load")); }
+      catch (e) { setTimeout(function () { throw e; }); }
+    }
+    var real = W.onUpdateData;
+    if (pending &amp;&amp; real !== stub &amp;&amp; typeof real == "function") real(pending);
+  }
+
+  var img = new Image();
+  img.crossOrigin = "anonymous";
+  img.onerror = function () { fail("이미지 주소 또는 CORS 설정 확인"); };
+  img.onload = function () {
+    try {
+      var cv = doc.createElement("canvas");
+      cv.width = img.naturalWidth; cv.height = img.naturalHeight;
+      var cx = cv.getContext("2d");
+      cx.drawImage(img, 0, 0);
+      var px = cx.getImageData(0, 0, cv.width, cv.height).data,
+        b = new Uint8Array(px.length / 4 * 3), i, j = 0;
+      for (i = 0; i &lt; px.length; i += 4) { b[j++] = px[i]; b[j++] = px[i + 1]; b[j++] = px[i + 2]; }
+      if (b[0] != 82 || b[1] != 80 || b[2] != 75) throw "rpk 형식이 아님";
+      var len = (b[4] &lt;&lt; 24 | b[5] &lt;&lt; 16 | b[6] &lt;&lt; 8 | b[7]) &gt;&gt;&gt; 0,
+        sum = (b[8] &lt;&lt; 24 | b[9] &lt;&lt; 16 | b[10] &lt;&lt; 8 | b[11]) &gt;&gt;&gt; 0,
+        body = b.subarray(12, 12 + len), h = 2166136261;
+      if (body.length != len) throw "데이터가 잘림";
+      for (i = 0; i &lt; len; i++) { h ^= body[i]; h = Math.imul(h, 16777619); }
+      if ((h &gt;&gt;&gt; 0) != sum) throw "이미지가 변형됨(재압축 등)";
+      mount(new TextDecoder().decode(body));
+    } catch (e) { fail(e &amp;&amp; e.message || e); }
+  };
+  img.src = URL;
+})();
+</pre></details>
+      </div>
+    </div>
+
+    <details open><summary>데이터 형식 (rpk v1)</summary>
+      <p>두 방식 모두 상태창을 <b>본문 문자열</b> 하나로 만든 뒤 담아요.</p>
+      <pre>본문 = 마크업(&lt;style&gt; 포함, &lt;script&gt; 뺀 나머지)
+     + "\u0000" + 스크립트1 내용 + "\u0000" + 스크립트2 내용 …</pre>
+      <table>
+        <thead><tr><th>방식</th><th>담는 법</th><th>푸는 법</th></tr></thead>
+        <tbody>
+          <tr><td>인라인</td><td>본문 → UTF-8 → deflate-raw(레벨 9) → base64를 <code>@DATA@</code>에</td><td>base64 → 자체 inflate → UTF-8 → 마크업은 <code>#rpk-root</code>에 넣고 스크립트는 순서대로 실행. 동기라 원본과 같은 시점에 준비됨</td></tr>
+          <tr><td>PNG</td><td>바이트 <code>"RPK" 0x01 | 길이 4바이트(빅엔디언) | FNV-1a 해시 4바이트 | 본문 UTF-8</code>을 RGB 픽셀에 차례로(알파는 항상 255)</td><td>이미지를 <code>crossOrigin="anonymous"</code>로 불러 캔버스에서 픽셀을 읽고 해시를 확인한 뒤 같은 방식으로 실행. 그 사이 들어온 변수는 맡아 두었다가 넘김</td></tr>
+        </tbody>
+      </table>
+      <p>Node로 인라인 데이터를 직접 만들 때:</p>
+      <pre>const zlib = require('zlib');
+const body = 마크업 + '\u0000' + 스크립트들.join('\u0000');
+const DATA = zlib.deflateRawSync(Buffer.from(body, 'utf8'), { level: 9 }).toString('base64');</pre>
+    </details>
+
+    <details><summary>PNG를 어디에 올리나</summary>
+      <p>상태창이 PNG 픽셀을 읽으려면 그 이미지 서버가 <code>Access-Control-Allow-Origin</code> 헤더를 보내고, 파일을 바꾸지 않고 그대로 내보내야 해요.</p>
+      <ul>
+        <li><b>GitHub 저장소 + jsDelivr</b>: 저장소에 PNG를 올리고 <code>https://cdn.jsdelivr.net/gh/아이디/저장소@버전/파일.png</code>로 써요. <code>@main</code>은 캐시 때문에 늦게 바뀌니 태그나 커밋 해시를 쓰는 게 좋아요.</li>
+        <li><b>raw.githubusercontent.com</b>: 저장소 파일 원본 주소. CORS 헤더가 붙어요.</li>
+        <li><b>Cloudflare R2 / Workers</b>: 직접 서버를 쓰는 경우. 응답에 <code>Access-Control-Allow-Origin: *</code>를 넣어 주세요.</li>
+        <li><b>피할 곳</b>: 올릴 때 이미지를 다시 압축하는 SNS·블로그·일부 이미지 호스팅, 기간이 지나면 끊기는 링크(디스코드 첨부 등).</li>
+      </ul>
+      <p>파일을 고치면 이름(또는 버전)을 바꿔 새 주소로 올리세요. 같은 주소는 캐시 때문에 예전 상태창이 계속 나올 수 있어요.</p>
+    </details>
+
+    <details><summary>두 방식 비교와 주의할 점</summary>
+      <table>
+        <thead><tr><th></th><th>인라인 압축</th><th>PNG 링크</th></tr></thead>
+        <tbody>
+          <tr><td>상태창 글자 수</td><td>원본의 약 25~45%</td><td>로더 약 1,700자 + 주소</td></tr>
+          <tr><td>필요한 것</td><td>없음</td><td>CORS 되는 이미지 호스팅</td></tr>
+          <tr><td>첫 표시</td><td>원본과 같음</td><td>이미지 내려받는 만큼 늦음</td></tr>
+          <tr><td>고장 위험</td><td>낮음</td><td>링크가 끊기면 빈 상태창</td></tr>
+        </tbody>
+      </table>
+      <ul>
+        <li>스크립트는 마크업이 다 들어간 뒤 순서대로 실행돼요. <code>document.write</code>는 쓸 수 없어요.</li>
+        <li><code>type="module"</code> 스크립트는 지원하지 않아요. 일반 스크립트로 바꿔 주세요. <code>src</code>로 불러오는 외부 스크립트는 압축하지 않고 앞에 그대로 둬요.</li>
+        <li>압축본 안에서 <code>body &gt; …</code>처럼 body 바로 아래를 가리키는 CSS 선택자는 맞지 않을 수 있어요(<code>#rpk-root</code> 안으로 들어가요).</li>
+        <li>스크립트 축소 뒤에 오류가 나면 「스크립트 축소」를 끄고 다시 해 보세요.</li>
+        <li>원본은 꼭 따로 보관하세요. 압축본에서 다시 고치기는 어려워요.</li>
+      </ul>
+    </details>
+  </section>
+
+    <section id="fix" style="margin-top:28px">
+      <h2>문제 해결</h2>
+      <table class="stack">
+        <thead><tr><th>증상</th><th>원인</th><th>해결</th></tr></thead>
+        <tbody>
+          <tr><td>압축본 상태창이 빈 화면이거나 버튼이 안 먹어요</td><td>스크립트 축소가 코드 일부를 바꿈</td><td>「스크립트 축소」를 끄고 다시 압축해요. 미리보기 기록에 오류가 찍히는지도 봐요.</td></tr>
+          <tr><td>「상태창을 풀지 못했어요」가 떠요</td><td>결과 코드가 중간에 잘려 붙여짐</td><td>「복사」로 전체를 다시 복사해 붙여 넣어요.</td></tr>
+          <tr><td>「이미지 주소 또는 CORS 설정 확인」</td><td>주소 오타, http 주소, 서버가 CORS 헤더를 안 보냄</td><td>https 주소인지 확인하고, CORS가 되는 호스팅(jsDelivr·GitHub raw·R2 등)으로 옮겨요.</td></tr>
+          <tr><td>「이미지가 변형됨」「rpk 형식이 아님」</td><td>호스팅이 PNG를 다시 압축했거나 다른 이미지 주소</td><td>원본 그대로 내보내는 호스팅을 쓰고, 「PNG 검사」로 확인해요.</td></tr>
+          <tr><td>고쳤는데 예전 상태창이 나와요</td><td>같은 주소를 캐시가 붙잡고 있음</td><td>새 파일 이름(또는 jsDelivr 버전 태그·커밋)으로 올리고 주소를 바꿔요.</td></tr>
+          <tr><td>배치가 원본과 조금 달라요</td><td><code>body &gt; …</code> 같은 선택자</td><td>압축본은 <code>#rpk-root</code> 안에 들어가요. 그 선택자를 클래스로 바꿔요.</td></tr>
+          <tr><td>압축했더니 더 커졌어요</td><td>디코더(약 1,700자)보다 상태창이 작음</td><td>작은 상태창은 압축하지 않고 원본 그대로 써요.</td></tr>
+          <tr><td>변수가 안 들어와요</td><td>변수 이름이 캔버스와 다름</td><td>압축과 상관없이 원본에서도 같은지 확인해요. 한글 이름은 <code>getValue</code>에 NFC 대체 읽기를 두는 게 안전해요.</td></tr>
+        </tbody>
+      </table>
+    </section>
+</div></main>
+<footer class="band"><div class="wrap">
+  <p>공용으로 자유롭게 쓰고 고쳐 써도 돼요. 디코더 코드는 출처 표시 없이 상태창에 넣어도 돼요.</p>
+  <p style="margin:0">포함된 라이브러리: <a href="./lib/LICENSE-pako.txt">pako</a>(MIT·Zlib), <a href="./lib/LICENSE-terser.txt">terser</a>(BSD-2-Clause). 글꼴: Google Fonts.</p>
+</div></footer>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+{
+const LOADER_INLINE = "!function(){var r=document.getElementById(\"rpk-root\");try{var e,n=atob(\"@DATA@\"),t=new Uint8Array(n.length);for(e=0;e<n.length;e++)t[e]=n.charCodeAt(e);var o=(new TextDecoder).decode(function(r){var e,n,t,o,f,i,a,c,l,s,u=[],h=0,p=0,d=0,v=[],A=[],g=[],w=[],y=3;for(e=0;e<28;e++)v[e]=y,A[e]=e<8?0:e-4>>2,y+=1<<A[e];for(v[28]=258,A[28]=0,y=1,e=0;e<30;e++)g[e]=y,w[e]=e<4?0:e-2>>1,y+=1<<w[e];function U(e){for(var n=0,t=0;t<e;)d||(p=r[h++],d=8),n|=(1&p)<<t,p>>=1,d--,t++;return n}function m(r,e){var n,t={c:new Uint16Array(16),s:new Uint16Array(e)},o=new Uint16Array(16);for(n=0;n<e;n++)t.c[r[n]]++;for(t.c[0]=0,n=1;n<16;n++)o[n]=o[n-1]+t.c[n-1];for(n=0;n<e;n++)r[n]&&(t.s[o[r[n]]++]=n);return t}function x(r){var e,n,t=0,o=0,f=0;for(e=1;e<16;e++){if((t|=U(1))-(n=r.c[e])<o)return r.s[f+t-o];f+=n,o+=n,o<<=1,t<<=1}return-1}do{if(n=U(1),0!=(t=U(2))){if(1==t){for(i=[],e=0;e<288;e++)i[e]=e<144?8:e<256?9:e<280?7:8;for(o=m(i,288),i=[],e=0;e<30;e++)i[e]=5;f=m(i,30)}else{var C=U(5)+257,T=U(5)+1,b=U(4)+4,k=[16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15],D=[];for(e=0;e<19;e++)D[e]=0;for(e=0;e<b;e++)D[k[e]]=U(3);var E=m(D,19);for(i=[];i.length<C+T;)if((c=x(E))<16)i.push(c);else if(16==c)for(l=i[i.length-1],s=3+U(2);s--;)i.push(l);else for(s=17==c?3+U(3):11+U(7);s--;)i.push(0);o=m(i.slice(0,C),C),f=m(i.slice(C),T)}for(;;)if((c=x(o))<256)u.push(c);else{if(256==c)break;for(a=v[c-=257]+U(A[c]),s=g[l=x(f)]+U(w[l]),l=u.length-s;a--;)u.push(u[l++])}}else for(d=0,a=r[h]|r[h+1]<<8,h+=4;a--;)u.push(r[h++])}while(!n);return new Uint8Array(u)}(t)).split(\"\\0\");for(r.innerHTML=o[0],e=1;e<o.length;e++){var f=document.createElement(\"script\");f.text=o[e],r.appendChild(f)}}catch(e){r.textContent=\"상태창을 풀지 못했어요: \"+e}}();";
+const LOADER_PNG = "!function(){var t=window,n=document,e=n.getElementById(\"rpk-root\"),a=null,o=t.onUpdateData=function(t){a=t};function r(t){e.textContent=\"상태창을 불러오지 못했어요: \"+t}var d=new Image;d.crossOrigin=\"anonymous\",d.onerror=function(){r(\"이미지 주소 또는 CORS 설정 확인\")},d.onload=function(){try{var i=n.createElement(\"canvas\");i.width=d.naturalWidth,i.height=d.naturalHeight;var l=i.getContext(\"2d\");l.drawImage(d,0,0);var c,h=l.getImageData(0,0,i.width,i.height).data,u=new Uint8Array(h.length/4*3),f=0;for(c=0;c<h.length;c+=4)u[f++]=h[c],u[f++]=h[c+1],u[f++]=h[c+2];if(82!=u[0]||80!=u[1]||75!=u[2])throw\"rpk 형식이 아님\";var s=(u[4]<<24|u[5]<<16|u[6]<<8|u[7])>>>0,v=(u[8]<<24|u[9]<<16|u[10]<<8|u[11])>>>0,g=u.subarray(12,12+s),w=2166136261;if(g.length!=s)throw\"데이터가 잘림\";for(c=0;c<s;c++)w^=g[c],w=Math.imul(w,16777619);if(w>>>0!=v)throw\"이미지가 변형됨(재압축 등)\";!function(r){var d,i=r.split(\"\\0\"),l=[],c=n.addEventListener,h=t.addEventListener,u=t.onload;function f(t){return function(n,e,a){\"DOMContentLoaded\"==n||\"load\"==n?l.push(e):t.call(this,n,e,a)}}n.addEventListener=f(c),t.addEventListener=f(h);try{for(e.innerHTML=i[0],d=1;d<i.length;d++){var s=n.createElement(\"script\");s.text=i[d],e.appendChild(s)}}finally{n.addEventListener=c,t.addEventListener=h}for(t.onload&&t.onload!==u&&l.push(t.onload),d=0;d<l.length;d++)try{var v=l[d];\"function\"==typeof v?v.call(t,new Event(\"load\")):v.handleEvent(new Event(\"load\"))}catch(t){setTimeout(function(){throw t})}var g=t.onUpdateData;a&&g!==o&&\"function\"==typeof g&&g(a)}((new TextDecoder).decode(g))}catch(t){r(t&&t.message||t)}},d.src=\"@URL@\"}();";
+const LIMIT = 150000;
+const CONTAINER = '<div id="rpk-root" style="display:contents"></div>';
+function inflate(d) {
+  var o = [], p = 0, b = 0, c = 0, i, LB = [], LE = [], DB = [], DE = [], v = 3;
+  for (i = 0; i < 28; i++) { LB[i] = v; LE[i] = i < 8 ? 0 : (i - 4) >> 2; v += 1 << LE[i]; }
+  LB[28] = 258; LE[28] = 0; v = 1;
+  for (i = 0; i < 30; i++) { DB[i] = v; DE[i] = i < 4 ? 0 : (i - 2) >> 1; v += 1 << DE[i]; }
+  function bits(n) { var r = 0, k = 0; while (k < n) { if (!c) { b = d[p++]; c = 8; } r |= (b & 1) << k; b >>= 1; c--; k++; } return r; }
+  function table(l, n) {
+    var t = { c: new Uint16Array(16), s: new Uint16Array(n) }, f = new Uint16Array(16), j;
+    for (j = 0; j < n; j++) t.c[l[j]]++;
+    t.c[0] = 0;
+    for (j = 1; j < 16; j++) f[j] = f[j - 1] + t.c[j - 1];
+    for (j = 0; j < n; j++) if (l[j]) t.s[f[l[j]]++] = j;
+    return t;
+  }
+  function sym(t) {
+    var a = 0, f = 0, x = 0, l, n;
+    for (l = 1; l < 16; l++) { a |= bits(1); n = t.c[l]; if (a - n < f) return t.s[x + a - f]; x += n; f += n; f <<= 1; a <<= 1; }
+    return -1;
+  }
+  var fin, ty, lt, dt, l, n, s, q, g;
+  do {
+    fin = bits(1); ty = bits(2);
+    if (ty == 0) { c = 0; n = d[p] | d[p + 1] << 8; p += 4; while (n--) o.push(d[p++]); continue; }
+    if (ty == 1) {
+      l = []; for (i = 0; i < 288; i++) l[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8; lt = table(l, 288);
+      l = []; for (i = 0; i < 30; i++) l[i] = 5; dt = table(l, 30);
+    } else {
+      var hl = bits(5) + 257, hd = bits(5) + 1, hc = bits(4) + 4,
+        O = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15], cl = [];
+      for (i = 0; i < 19; i++) cl[i] = 0;
+      for (i = 0; i < hc; i++) cl[O[i]] = bits(3);
+      var ct = table(cl, 19); l = [];
+      while (l.length < hl + hd) {
+        s = sym(ct);
+        if (s < 16) l.push(s);
+        else if (s == 16) { q = l[l.length - 1]; g = 3 + bits(2); while (g--) l.push(q); }
+        else { g = s == 17 ? 3 + bits(3) : 11 + bits(7); while (g--) l.push(0); }
+      }
+      lt = table(l.slice(0, hl), hl); dt = table(l.slice(hl), hd);
+    }
+    for (;;) {
+      s = sym(lt);
+      if (s < 256) o.push(s);
+      else if (s == 256) break;
+      else { s -= 257; n = LB[s] + bits(LE[s]); q = sym(dt); g = DB[q] + bits(DE[q]); q = o.length - g; while (n--) o.push(o[q++]); }
+    }
+  } while (!fin);
+  return new Uint8Array(o);
+}
+
+const SAMPLE = `<style>
+  /* 예시 상태창 */
+  .ex{font-family:sans-serif;background:#1d1b26;color:#f3eefc;padding:16px;border-radius:12px;max-width:420px}
+  .ex h4{margin:0 0 8px;font-size:18px}
+  .ex .bar{height:10px;background:#3a3550;border-radius:5px;overflow:hidden;margin:4px 0 10px}
+  .ex .bar i{display:block;height:100%;background:#ff6fa8}
+  .ex button{background:#ff6fa8;color:#fff;border:0;border-radius:8px;padding:10px 14px;font-size:15px}
+</style>
+<div class="ex">
+  <h4 id="ex-name">—</h4>
+  <div>호감도 <b id="ex-love">—</b></div>
+  <div class="bar"><i id="ex-bar" style="width:0"></i></div>
+  <div>장소: <span id="ex-place">—</span></div>
+  <p><button id="ex-go">말 걸기</button></p>
+</div>
+<script>
+  var locked = false;
+  function val(d, k) { var v = d.getValue(k); if (v === undefined) v = d.getValue(k.normalize('NFC')); return v == null ? '—' : String(v); }
+  window.onUpdateData = function (d) {
+    locked = false;
+    document.getElementById('ex-name').textContent = val(d, '이름');
+    var love = val(d, '호감도');
+    document.getElementById('ex-love').textContent = love;
+    document.getElementById('ex-bar').style.width = Math.max(0, Math.min(100, +love || 0)) + '%';
+    document.getElementById('ex-place').textContent = val(d, '장소');
+  };
+  document.getElementById('ex-go').addEventListener('click', function () {
+    if (locked || typeof sendMessage !== 'function') return;
+    locked = true;
+    sendMessage('조심스럽게 말을 건다.');
+  });
+<\/script>`;
+const SAMPLE_DATA = '{\n  "이름": "세라",\n  "호감도": "62",\n  "장소": "도서관"\n}';
+
+const $ = id => document.getElementById(id);
+const store = {get(k){try{return localStorage.getItem('rpk.'+k)}catch(e){return null}},set(k,v){try{localStorage.setItem('rpk.'+k,v)}catch(e){}}};
+let mode = store.get('mode') === 'png' ? 'png' : 'inline';
+let last = null; // {mode, out, payloadBytes, pngBytes, pngDataUrl, ext, tail}
+const fmt = n => n.toLocaleString('ko-KR');
+const chars = s => Array.from(s).length;
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function toast(t){const e=$('toast');e.textContent=t;e.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('on'),1800)}
+function msgs(id, list){$(id).innerHTML=list.map(m=>`<li class="${m[0]}">${esc(m[1])}</li>`).join('')}
+
+/* 라이브러리: 없으면 브라우저 기본 기능으로 대신 */
+function loadScript(src){return new Promise(r=>{const s=document.createElement('script');s.src=src;s.onload=()=>r(true);s.onerror=()=>r(false);document.head.appendChild(s);setTimeout(()=>r(false),15000)})}
+let libs = null;
+function ensureLibs(){
+  if(!libs) libs = Promise.all([
+    window.pako ? true : loadScript('./lib/pako.min.js'),
+    window.Terser ? true : loadScript('./lib/terser.min.js')
+  ]);
+  return libs;
+}
+async function streamBytes(fmtName, bytes){
+  const cs = new CompressionStream(fmtName);
+  const buf = await new Response(new Blob([bytes]).stream().pipeThrough(cs)).arrayBuffer();
+  return new Uint8Array(buf);
+}
+const deflateRaw = b => window.pako ? Promise.resolve(pako.deflateRaw(b,{level:9})) : streamBytes('deflate-raw', b);
+const zlibDeflate = b => window.pako ? Promise.resolve(pako.deflate(b,{level:9})) : streamBytes('deflate', b);
+function b64(bytes){let s='';for(let i=0;i<bytes.length;i+=0x8000)s+=String.fromCharCode.apply(null,bytes.subarray(i,i+0x8000));return btoa(s)}
+
+/* 원본 나누기: 마크업 / 실행할 스크립트 / 그대로 둘 태그 */
+function split(src, opts){
+  const warn = [];
+  let s = src.replace(/^\uFEFF/, '');
+  if (/<!doctype|<\/?(html|head|body)\b/i.test(s)) { s = s.replace(/<!doctype[^>]*>/ig,'').replace(/<\/?(html|head|body)\b[^>]*>/ig,''); warn.push(['warn','html·head·body 태그는 빼고 안쪽만 담았어요. 상태창은 HTML 조각이면 충분해요.']); }
+  const scripts = [], ext = [], tail = [];
+  const markup = s.replace(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi, (all, attrs, body) => {
+    const type = (attrs.match(/\btype\s*=\s*["']?([^"'\s>]+)/i) || [,''])[1].toLowerCase();
+    if (/\bsrc\s*=/.test(attrs)) { ext.push(all); return ''; }
+    if (type === 'module') { tail.push(all); warn.push(['warn','type="module" 스크립트는 압축하지 않고 뒤에 그대로 붙였어요. 일반 스크립트로 바꾸는 걸 권해요.']); return ''; }
+    if (type && !/javascript|ecmascript|^text\/jscript$/.test(type)) return all; // JSON·템플릿 등은 마크업으로
+    if (body.indexOf('\u0000') >= 0) throw new Error('스크립트 안에 NUL 문자가 있어요.');
+    scripts.push(body); return '';
+  });
+  if (ext.length) warn.push(['warn', `src로 불러오는 외부 스크립트 ${ext.length}개는 압축하지 않고 앞에 그대로 뒀어요.`]);
+  if (/document\.write\s*\(/.test(scripts.join('\n'))) warn.push(['bad','document.write는 압축본에서 동작하지 않아요.']);
+  let m = markup;
+  if (opts.ws) m = tidy(m);
+  return {markup: m, scripts, ext, tail, warn};
+}
+function tidy(h){
+  const keep = []; // pre·textarea 안쪽은 건드리지 않음
+  h = h.replace(/<(pre|textarea)\b[\s\S]*?<\/\1>/gi, x => { keep.push(x); return '\u0001' + (keep.length-1) + '\u0001'; });
+  h = h.replace(/<!--(?!\[if)[\s\S]*?-->/g, '');
+  h = h.replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (a, o, css, c) => o + css.replace(/\/\*[\s\S]*?\*\//g, '') + c);
+  h = h.split('\n').map(l => l.trim()).filter(Boolean).join('\n');
+  return h.replace(/\u0001(\d+)\u0001/g, (a, i) => keep[+i]);
+}
+async function minifyAll(scripts, warn){
+  if (!window.Terser) { warn.push(['warn','축소 도구를 불러오지 못해 스크립트는 축소하지 않았어요.']); return scripts; }
+  const out = [];
+  for (let i = 0; i < scripts.length; i++) {
+    try {
+      const r = await Terser.minify(scripts[i], {compress:{passes:2}, mangle:true, format:{comments:false}});
+      out.push(r.code || '');
+    } catch (e) {
+      out.push(scripts[i]);
+      warn.push(['bad', `스크립트 ${i+1}번 축소 실패(원래대로 둠): ${e.message || e}`]);
+    }
+  }
+  return out;
+}
+function fnv(b){let h=2166136261;for(let i=0;i<b.length;i++){h^=b[i];h=Math.imul(h,16777619)}return h>>>0}
+
+/* PNG 만들기: RGB 8비트, 필터 없음 */
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(b){let c=0xffffffff;for(let i=0;i<b.length;i++)c=CRC[(c^b[i])&255]^(c>>>8);return (c^0xffffffff)>>>0}
+function chunk(type, data){
+  const out = new Uint8Array(12 + data.length), dv = new DataView(out.buffer);
+  dv.setUint32(0, data.length); for (let i = 0; i < 4; i++) out[4+i] = type.charCodeAt(i);
+  out.set(data, 8); dv.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length))); return out;
+}
+async function makePng(body){
+  const head = new Uint8Array(12), dv = new DataView(head.buffer);
+  head.set([82,80,75,1]); dv.setUint32(4, body.length); dv.setUint32(8, fnv(body));
+  const all = new Uint8Array(12 + body.length); all.set(head); all.set(body, 12);
+  const px = Math.ceil(all.length / 3), w = Math.max(1, Math.ceil(Math.sqrt(px))), h = Math.ceil(px / w);
+  const raw = new Uint8Array(h * (1 + w * 3));
+  for (let y = 0; y < h; y++) { const off = y * (1 + w * 3); raw[off] = 0; raw.set(all.subarray(y * w * 3, Math.min(all.length, (y + 1) * w * 3)), off + 1); }
+  const ihdr = new Uint8Array(13), iv = new DataView(ihdr.buffer); iv.setUint32(0, w); iv.setUint32(4, h); ihdr.set([8,2,0,0,0], 8);
+  const idat = await zlibDeflate(raw);
+  const parts = [new Uint8Array([137,80,78,71,13,10,26,10]), chunk('IHDR', ihdr), chunk('IDAT', idat), chunk('IEND', new Uint8Array(0))];
+  const png = new Uint8Array(parts.reduce((a, p) => a + p.length, 0)); let o = 0; for (const p of parts) { png.set(p, o); o += p.length; }
+  return {png, w, h};
+}
+/* 디코더와 같은 방법으로 PNG 읽기 */
+function readPng(url){
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onerror = () => rej(new Error('이미지를 열 수 없어요.'));
+    img.onload = () => {
+      try {
+        const cv = document.createElement('canvas'); cv.width = img.naturalWidth; cv.height = img.naturalHeight;
+        const cx = cv.getContext('2d'); cx.drawImage(img, 0, 0);
+        const p = cx.getImageData(0, 0, cv.width, cv.height).data, b = new Uint8Array(p.length / 4 * 3);
+        for (let i = 0, j = 0; i < p.length; i += 4) { b[j++] = p[i]; b[j++] = p[i+1]; b[j++] = p[i+2]; }
+        if (b[0] !== 82 || b[1] !== 80 || b[2] !== 75) throw new Error('이 도구로 만든 PNG가 아니에요.');
+        const len = (b[4] << 24 | b[5] << 16 | b[6] << 8 | b[7]) >>> 0, sum = (b[8] << 24 | b[9] << 16 | b[10] << 8 | b[11]) >>> 0;
+        const body = b.subarray(12, 12 + len);
+        if (body.length !== len) throw new Error('데이터가 잘렸어요.');
+        if (fnv(body) !== sum) throw new Error('픽셀 값이 바뀌었어요. 이미지가 다시 압축된 것 같아요.');
+        res({body, w: cv.width, h: cv.height});
+      } catch (e) { rej(e); }
+    };
+    img.src = url;
+  });
+}
+function dataUrl(bytes, type){return 'data:' + type + ';base64,' + b64(bytes)}
+function safeUrl(u){u = u.trim(); return /^https:\/\//i.test(u) ? u.replace(/["\\<>\s]/g, c => encodeURIComponent(c)) : ''}
+
+function loaderPng(url){ return LOADER_PNG.replace('@URL@', () => url); }
+function assemble(core){ return [...last.ext, CONTAINER + '<script>' + core + '<\/script>', ...last.tail].join('\n'); }
+function pngOutput(){
+  const url = safeUrl($('png-url').value);
+  const out = assemble(loaderPng(url || '@URL@'));
+  last.out = out; $('out').value = out;
+  $('out-note').textContent = url ? 'RPLAY 상태창 고급 모드 편집기에 그대로 붙여 넣으면 돼요.' : 'PNG를 올린 뒤 주소를 위 칸에 넣으면 @URL@ 자리가 채워져요.';
+  $('copy').disabled = false; gauge();
+}
+
+async function run(){
+  const src = $('src').value;
+  if (!src.trim()) { msgs('msgs', [['bad','상태창 코드를 먼저 넣어 주세요.']]); return; }
+  $('go').disabled = true; $('go').textContent = '압축하는 중…';
+  try {
+    await ensureLibs();
+    const opts = {min: $('o-min').checked, ws: $('o-ws').checked};
+    const sp = split(src, opts), warn = sp.warn;
+    const scripts = opts.min ? await minifyAll(sp.scripts, warn) : sp.scripts;
+    const body = new TextEncoder().encode([sp.markup, ...scripts].join('\u0000'));
+    last = {mode, ext: sp.ext, tail: sp.tail, src, body};
+    const info = [['ok', `스크립트 ${sp.scripts.length}개, 본문 ${fmt(body.length)}바이트`]];
+    if (mode === 'inline') {
+      const def = await deflateRaw(body), data = b64(def);
+      const back = inflate(def);
+      const same = back.length === body.length && back.every((v, i) => v === body[i]);
+      info.push(same ? ['ok','디코더로 다시 풀어 원본과 같은지 확인했어요.'] : ['bad','다시 풀었을 때 원본과 달라요. 이 결과는 쓰지 마세요.']);
+      last.out = assemble(LOADER_INLINE.replace('@DATA@', () => data));
+      $('out').value = last.out; $('copy').disabled = !same;
+      $('out-note').textContent = 'RPLAY 상태창 고급 모드 편집기에 그대로 붙여 넣으면 돼요.';
+    } else {
+      const {png, w, h} = await makePng(body);
+      last.png = png; last.pngUrl = dataUrl(png, 'image/png');
+      $('png-img').src = last.pngUrl;
+      $('png-meta').textContent = `${w}×${h} 픽셀 · ${fmt(Math.ceil(png.length / 1024))}KB`;
+      try { const r = await readPng(last.pngUrl); info.push(r.body.length === body.length ? ['ok','PNG를 디코더 방식으로 다시 읽어 확인했어요.'] : ['bad','PNG 확인 실패']); }
+      catch (e) { info.push(['bad', 'PNG 확인 실패: ' + e.message]); }
+      $('png-save').disabled = false;
+      pngOutput();
+    }
+    msgs('msgs', [...info, ...warn]);
+    $('pv-run').disabled = false; gauge();
+  } catch (e) {
+    msgs('msgs', [['bad', '압축하지 못했어요: ' + (e.message || e)]]);
+  } finally { $('go').disabled = false; $('go').textContent = '압축하기'; }
+}
+
+/* 눈금 */
+function gauge(){
+  const orig = chars($('src').value), out = last && last.mode === mode ? chars(last.out || '') : 0;
+  const max = Math.max(LIMIT, orig) * 1.08, pct = v => Math.min(100, v / max * 100) + '%';
+  $('b-o').style.width = pct(orig); $('b-r').style.width = pct(out);
+  const lim = $('g-lim'), track = document.querySelector('.track');
+  lim.style.left = `calc(${track.offsetLeft}px + ${LIMIT / max} * ${track.offsetWidth}px)`;
+  const tw = track.offsetWidth, step = [25000, 50000, 100000, 200000, 500000].find(s => s / max * tw >= 58) || 1000000; let t = '';
+  for (let v = 0; v <= max; v += step) { const gap = (LIMIT - v) / max * tw; if (v && gap > -40 && gap < 120) continue; t += `<em style="left:${v / max * 100}%">${v ? fmt(v / 1000) + 'k' : '0'}</em>`; }
+  $('g-ticks').innerHTML = t;
+  $('g-out').innerHTML = out ? fmt(out) + '<small>자</small>' : '—<small>자</small>';
+  $('g-sub').innerHTML = out
+    ? `원본 <b>${fmt(orig)}</b>자의 <b>${Math.round(out / orig * 100)}%</b> · 한도의 <b>${(out / LIMIT * 100).toFixed(1)}%</b>` + (out > LIMIT ? ' · <b style="color:var(--bad)">한도 초과</b>' : '') + (out > orig ? '<br>디코더가 약 1,700자라 아주 작은 상태창은 오히려 커져요. 압축은 큰 상태창에 쓰세요.' : '')
+    : `원본 <b>${fmt(orig)}</b>자` + (orig > LIMIT ? ' · 이대로는 한도 초과' : '') + ' · 압축하기를 누르세요';
+}
+
+/* 방식 전환 */
+const INFO = {
+  inline: '코드를 압축해 상태창 안에 그대로 넣어요. 외부 파일이 필요 없고 바로 동작해요. 보통 원본의 25~45% 크기가 돼요.',
+  png: '코드를 PNG 이미지 픽셀에 담고, 상태창에는 짧은 로더만 넣어요. 글자 수 걱정이 거의 없지만, PNG를 CORS가 되는 곳에 올려야 해요.'
+};
+function setMode(m){
+  mode = m; store.set('mode', m);
+  document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === m));
+  $('modeinfo').textContent = INFO[m];
+  $('png-area').classList.toggle('hid', m !== 'png');
+  if (last && last.mode !== m) { $('out').value = ''; $('copy').disabled = true; $('pv-run').disabled = true; msgs('msgs', []); }
+  gauge();
+}
+
+/* 복사 */
+async function copyText(text, el){
+  try { await navigator.clipboard.writeText(text); toast('복사했어요'); }
+  catch (e) { if (el && el.select) { el.focus(); el.select(); } toast('자동 복사가 막혔어요. 선택된 글을 직접 복사해 주세요.'); }
+}
+
+/* 미리보기 */
+const BRIDGE = `<script>window.sendMessage=function(t){parent.postMessage({rpk:1,k:"send",t:String(t)},"*")};window.addEventListener("error",function(e){parent.postMessage({rpk:1,k:"err",t:e.message},"*")});window.addEventListener("message",function(e){var m=e.data;if(!m||!m.rpk||m.k!=="data")return;var d=m.d,f=window.onUpdateData;if(typeof f==="function")f({getValue:function(k){return d[k]},getObject:function(){return d}})});<\/script>`;
+function logLine(t){const l=$('pv-log');if(l.dataset.empty!=='0'){l.textContent='';l.dataset.empty='0'}l.textContent+=t+'\n';l.scrollTop=l.scrollHeight}
+function runPreview(){
+  if (!last) return;
+  let code = last.out;
+  if (last.mode === 'png') code = assemble(loaderPng(last.pngUrl));
+  $('pv-log').dataset.empty = '1'; $('pv-log').textContent = '실행함';
+  $('frame').srcdoc = '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head><body style="margin:0">' + BRIDGE + code + '</body></html>';
+  $('frame').onload = () => { $('pv-send').disabled = false; setTimeout(sendData, 60); };
+}
+function sendData(){
+  let d;
+  try { d = JSON.parse($('pv-data').value || '{}'); } catch (e) { logLine('JSON 형식 오류: ' + e.message); return; }
+  for (const k in d) d[k] = d[k] == null ? d[k] : String(d[k]);
+  $('frame').contentWindow.postMessage({rpk:1, k:'data', d}, '*'); logLine('변수 보냄 (' + Object.keys(d).length + '개)');
+}
+window.addEventListener('message', e => {
+  const m = e.data; if (!m || !m.rpk || e.source !== $('frame').contentWindow) return;
+  if (m.k === 'send') logLine('sendMessage → ' + m.t);
+  if (m.k === 'err') logLine('오류: ' + m.t);
+});
+
+/* PNG 검사 */
+async function checkFile(file){
+  if (!file) return;
+  const url = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(file); });
+  try {
+    const r = await readPng(url);
+    const text = new TextDecoder().decode(r.body), n = text.split('\u0000').length - 1;
+    const same = last && last.body && last.body.length === r.body.length && last.body.every((v, i) => v === r.body[i]);
+    msgs('ck-msgs', [['ok', `정상이에요. ${r.w}×${r.h} 픽셀, 본문 ${fmt(r.body.length)}바이트, 스크립트 ${n}개.`], ...(last && last.body ? [[same ? 'ok' : 'warn', same ? '방금 만든 결과와 똑같아요.' : '방금 만든 결과와는 다른 파일이에요(다른 상태창이거나 예전 버전).']] : [])]);
+  } catch (e) { msgs('ck-msgs', [['bad', e.message]]); }
+}
+
+/* 연결 */
+document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode)));
+$('go').addEventListener('click', run);
+$('copy').addEventListener('click', () => copyText($('out').value, $('out')));
+document.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click', () => copyText($(b.dataset.copy).textContent)));
+$('png-url').addEventListener('input', () => { if (last && last.mode === 'png') pngOutput(); });
+$('src').addEventListener('input', () => { $('src-note').textContent = ''; gauge(); });
+$('f-in').addEventListener('change', e => { const f = e.target.files[0]; if (!f) return; f.text().then(t => { $('src').value = t; $('src-note').textContent = f.name; gauge(); }); });
+$('o-min').addEventListener('change', e => store.set('min', e.target.checked ? '1' : '0'));
+$('o-ws').addEventListener('change', e => store.set('ws', e.target.checked ? '1' : '0'));
+$('pv-run').addEventListener('click', runPreview);
+$('pv-send').addEventListener('click', sendData);
+$('f-png').addEventListener('change', e => checkFile(e.target.files[0]));
+const drop = $('drop');
+['dragenter','dragover'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('on'); }));
+['dragleave','drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('on'); }));
+drop.addEventListener('drop', e => checkFile(e.dataTransfer.files[0]));
+$('png-save').addEventListener('click', async () => {
+  if (!last || !last.png) return;
+  const name = (($('png-name').value || 'status').trim().replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').replace(/\.png$/i, '') || 'status') + '.png';
+  const a = document.createElement('a'), u = URL.createObjectURL(new Blob([last.png], {type: 'image/png'}));
+  a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 4000); toast(name + ' 저장');
+});
+window.addEventListener('resize', gauge);
+
+document.querySelectorAll('table.stack').forEach(t => { const h = [...t.rows[0].cells].map(c => c.textContent); [...t.tBodies[0].rows].forEach(r => [...r.cells].forEach((c, i) => c.dataset.l = h[i] || '')); });
+$('dc-inline').textContent = CONTAINER + '\n<script>' + LOADER_INLINE + '<\/script>';
+$('dc-png').textContent = CONTAINER + '\n<script>' + LOADER_PNG + '<\/script>';
+$('sz-i').textContent = fmt(chars($('dc-inline').textContent)) + '자';
+$('sz-p').textContent = fmt(chars($('dc-png').textContent)) + '자';
+if (store.get('min') === '0') $('o-min').checked = false;
+if (store.get('ws') === '0') $('o-ws').checked = false;
+$('src').value = SAMPLE; $('pv-data').value = SAMPLE_DATA;
+setMode(mode);
+run().then(() => runPreview());
+}
+</script>
+</body>
+</html>

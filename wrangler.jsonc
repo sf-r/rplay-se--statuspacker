@@ -1,0 +1,9 @@
+// Cloudflare Workers 정적 에셋 전용 설정 — Worker 스크립트(main)가 없어서 요청마다 코드가 돌지 않는다.
+{
+  "name": "rplay-status-packer",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "404-page"
+  }
+}
